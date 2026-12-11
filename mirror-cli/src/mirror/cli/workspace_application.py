@@ -187,6 +187,35 @@ class WorkspaceApplication(application.Application[str | None]):
     else:
       super()._on_resize()
 
+  @contextlib.contextmanager
+  def _handle_termination_signals(self):
+    loop = asyncio.get_running_loop()
+    installed: list[tuple[int, object]] = []
+    signals = tuple(
+      getattr(signal, name)
+      for name in ('SIGTERM', 'SIGHUP')
+      if hasattr(signal, name)
+    )
+
+    def terminate() -> None:
+      if self.is_running and self.future is not None and not self.future.done():
+        self.exit()
+
+    for signum in signals:
+      previous = signal.getsignal(signum)
+      try:
+        loop.add_signal_handler(signum, terminate)
+      except (NotImplementedError, RuntimeError, ValueError):
+        continue
+      installed.append((signum, previous))
+    try:
+      yield
+    finally:
+      for signum, previous in installed:
+        loop.remove_signal_handler(signum)
+        if previous not in (signal.SIG_DFL, None):
+          signal.signal(signum, previous)  # type: ignore[arg-type]
+
   @override
   async def run_async(
     self,
@@ -204,6 +233,7 @@ class WorkspaceApplication(application.Application[str | None]):
           prompt_application.attach(self, on_event=self._native_event)
         )
       stack.enter_context(extended_keys.reporting(self.output, os.environ))
+      stack.enter_context(self._handle_termination_signals())
       self.before_render += self._report_view_status
       try:
         return await super().run_async(

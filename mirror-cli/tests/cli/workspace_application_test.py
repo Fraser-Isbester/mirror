@@ -3,7 +3,9 @@
 import asyncio
 import base64
 import io
+import os
 import re
+import signal
 from typing import override
 
 import pytest
@@ -1025,3 +1027,29 @@ async def test_run_views_waits_for_workspace_cleanup_on_terminal_exit() -> None:
     screen.exit()
     await asyncio.wait_for(running, 1)
     assert cleaned.is_set()
+
+
+@pytest.mark.asyncio
+async def test_sigterm_exits_cleanly_and_restores_signal_handlers() -> None:
+  output = _Output()
+  started = asyncio.Event()
+  previous_term = signal.getsignal(signal.SIGTERM)
+  previous_hup = (
+    signal.getsignal(signal.SIGHUP) if hasattr(signal, 'SIGHUP') else None
+  )
+
+  with defaults.create_pipe_input() as pipe:
+    app = workspace_application.WorkspaceApplication(
+      input=pipe, output=output, full_screen=True, mouse_support=True
+    )
+    running = asyncio.create_task(app.run_async(pre_run=started.set))
+    await asyncio.wait_for(started.wait(), 1)
+    os.kill(os.getpid(), signal.SIGTERM)
+    result = await asyncio.wait_for(running, 1)
+
+  assert result is None
+  assert output.entered == 1
+  assert output.left == 1
+  assert signal.getsignal(signal.SIGTERM) == previous_term
+  if hasattr(signal, 'SIGHUP'):
+    assert signal.getsignal(signal.SIGHUP) == previous_hup
